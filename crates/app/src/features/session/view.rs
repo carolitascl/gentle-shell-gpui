@@ -3294,6 +3294,7 @@ impl Render for SessionView {
             .on_action(cx.listener(Self::delete_to_line_start))
             .on_action(cx.listener(Self::delete_to_line_end))
             .on_action(cx.listener(Self::clear_composer))
+            .on_action(cx.listener(Self::open_history))
             .capture_action(cx.listener(Self::copy_selection))
             .capture_any_mouse_down(
                 cx.listener(|this, _, window, cx| this.star_activity(window, cx)),
