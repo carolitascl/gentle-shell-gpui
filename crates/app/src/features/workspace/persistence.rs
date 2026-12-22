@@ -313,6 +313,8 @@ impl Workspace {
                 .session
                 .as_ref()
                 .and_then(|session| session.read(cx).agent()),
+            terminal_first: (pane.item.kind == PaneKind::Terminal && pane.terminal_first)
+                .then_some(true),
         })
     }
 
@@ -498,6 +500,7 @@ mod tests {
 
     fn pane(kind: PaneKind, folder: &str) -> SavedPane {
         SavedPane {
+            terminal_first: None,
             kind,
             cwd: PathBuf::from(folder),
             path: None,

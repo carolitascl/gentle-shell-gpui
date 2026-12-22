@@ -55,6 +55,10 @@ pub struct SavedPane {
         deserialize_with = "read_agent"
     )]
     pub agent: Option<Agent>,
+    /// A terminal pane with every key going to its shell (the title bar's
+    /// "all keys" chip): its own choice, kept while the pane lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_first: Option<bool>,
 }
 
 fn write_agent<S: serde::Serializer>(agent: &Option<Agent>, to: S) -> Result<S::Ok, S::Error> {

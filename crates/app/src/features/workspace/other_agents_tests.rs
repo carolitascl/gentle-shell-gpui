@@ -101,6 +101,7 @@ fn only_a_conversation_keeps_its_agent(cx: &mut TestAppContext) {
         title: None,
         served: None,
         agent: Some(Agent::Antigravity),
+        terminal_first: None,
     };
     cx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {

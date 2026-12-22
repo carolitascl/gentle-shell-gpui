@@ -3751,6 +3751,7 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    terminal_first: None,
                     kind: PaneKind::Agent,
                     cwd: root.to_path_buf(),
                     path: None,
@@ -4513,6 +4514,7 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    terminal_first: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -5220,6 +5222,7 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    terminal_first: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -5617,6 +5620,7 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    terminal_first: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,
@@ -5726,6 +5730,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let agent = || {
             PaneTree::Leaf(SavedPane {
+                terminal_first: None,
                 kind: PaneKind::Agent,
                 cwd: root.clone(),
                 path: None,
@@ -6065,6 +6070,7 @@ mod tests {
             pinned: false,
             state: TabState::Unbuilt(SavedTab {
                 layout: PaneTree::Leaf(SavedPane {
+                    terminal_first: None,
                     kind: PaneKind::Agent,
                     cwd: root.clone(),
                     path: None,

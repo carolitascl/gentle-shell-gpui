@@ -3145,6 +3145,7 @@ exec /bin/cat >/dev/null
                     state: TabState::Unbuilt(SavedTab {
                         stamps: Default::default(),
                         layout: PaneTree::Leaf(SavedPane {
+                            terminal_first: None,
                             kind: PaneKind::Terminal,
                             cwd: std::env::temp_dir(),
                             path: None,
@@ -3667,13 +3668,15 @@ exec /bin/cat >/dev/null
             crate::platform::shims::install();
             crate::app::integration::register(cx);
             crate::shared::terminal_shortcuts::set(
-                gentle_core::terminal_shortcuts::Policy::TerminalFirst,
+                gentle_core::terminal_shortcuts::Policy::AppFirst,
                 cx,
             );
             crate::app::bind_keys(cx);
             ws.update(cx, |ws, cx| {
                 ws.open_tab(PaneKind::Terminal, ws.root(), None, None, window, cx)
             });
+            let _ = window.draw(cx);
+            ws.update(cx, |ws, cx| ws.choose_terminal_first(true, cx));
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -4638,6 +4641,7 @@ done"#;
                     ws.panes.insert(
                         1,
                         Pane {
+                            terminal_first: false,
                             item: PaneItem {
                                 kind: PaneKind::Terminal,
                                 view: cx.new(|_| Invisible).into(),
