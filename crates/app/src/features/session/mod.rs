@@ -81,12 +81,12 @@ actions!(
     [
         Abort,
         Stop,
+        OpenHistory,
         ToggleAgents,
         ToggleVoice,
         DeleteToLineStart,
         DeleteToLineEnd,
-        ClearComposer,
-        OpenHistory
+        ClearComposer
     ]
 );
 
