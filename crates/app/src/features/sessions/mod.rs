@@ -47,7 +47,7 @@ use crate::features::session::{ReadTicket, SessionView};
 
 mod discovery;
 pub(crate) use discovery::server_dir;
-mod manage;
+pub(crate) mod manage;
 mod render;
 mod summary;
 #[cfg(test)]
