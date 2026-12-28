@@ -1100,6 +1100,7 @@ pub(super) mod tests {
             state: TabState::Unbuilt(SavedTab {
                 stamps: Default::default(),
                 layout: PaneTree::Leaf(SavedPane {
+                    terminal_first: None,
                     kind: PaneKind::Agent,
                     cwd: std::env::temp_dir(),
                     path: None,

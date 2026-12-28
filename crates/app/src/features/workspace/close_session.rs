@@ -199,6 +199,7 @@ impl Workspace {
             let space = self.workspace_holding(cwd.as_deref());
             let slot = match at.machine == THIS_MACHINE {
                 true => Slot::Closed(SavedPane {
+                    terminal_first: None,
                     kind: PaneKind::Agent,
                     cwd: cwd.map_or_else(|| self.root(), PathBuf::from),
                     path: None,
