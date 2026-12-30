@@ -3290,6 +3290,7 @@ exec /bin/cat >/dev/null
                 root: root.clone(),
                 tabs: vec![SavedTab {
                     layout: PaneTree::Leaf(SavedPane {
+                        terminal_first: None,
                         kind: PaneKind::Terminal,
                         cwd: root.join("deleted"),
                         path: None,

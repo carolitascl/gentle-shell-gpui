@@ -2498,6 +2498,7 @@ mod tests {
         let gone = std::env::temp_dir().join(format!("gentle-bots-gone-{}", std::process::id()));
         let saved = SavedPane {
             agent: None,
+            terminal_first: None,
             kind: PaneKind::Agent,
             cwd: gone,
             path: None,
