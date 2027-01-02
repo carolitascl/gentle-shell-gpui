@@ -1437,9 +1437,10 @@ mod capture_tests {
     /// A chip of a change names every other action that runs its keys in
     /// any context (never the text field's own), with that context, and
     /// takes the danger edge, whatever context the changed action is bound
-    /// in: cmd-c and cmd-v name the same holders for the session's thinking
-    /// toggle (GentleSession) as for New tab (everywhere). A chord only the
-    /// text field also runs stays free.
+    /// in: a chord another context's action runs (taken from the live
+    /// keymap, so no key is spelled here) names the same holders for the
+    /// session's thinking toggle (GentleSession) as for New tab (everywhere).
+    /// A chord only the text field also runs stays free.
     #[gpui::test]
     fn a_chip_names_the_holders_of_every_context(cx: &mut TestAppContext) {
         use crate::features::workspace::{isolated_with_shell, settings_capture_window};
@@ -1453,6 +1454,37 @@ mod capture_tests {
         const WINDOW_WIDE: (&str, Option<&str>) = ("gentle::NewTab", None);
         // What the page counts for each chord, per changed action.
         let mut counted: Vec<(String, Vec<String>)> = Vec::new();
+        // A chord an action of another context runs: the one Copy or Paste
+        // runs when there is one, else the first of the live defaults.
+        let shared = cx.update(|_, cx| {
+            let live = crate::app::live_keymap(cx);
+            let holders = |keys: &str| {
+                core_keymap::page_holders(keys, CONTEXTUAL.0, &live.defaults, &live.user)
+            };
+            let elsewhere = live
+                .defaults
+                .iter()
+                .filter(|d| !d.action.starts_with("input::") && !d.keys.contains(' '))
+                .map(|d| d.keys.clone())
+                .filter(|keys| {
+                    holders(keys).iter().any(|(held, _)| {
+                        held.context
+                            .as_deref()
+                            .is_some_and(|context| context != "GentleSession")
+                    })
+                })
+                .collect::<Vec<_>>();
+            elsewhere
+                .iter()
+                .find(|keys| {
+                    holders(keys).iter().any(|(held, _)| {
+                        held.action.contains("Copy") || held.action.contains("Paste")
+                    })
+                })
+                .or_else(|| elsewhere.first())
+                .cloned()
+                .expect("a chord an action of another context runs")
+        });
         for (action, bound_in) in [(CONTEXTUAL.0, CONTEXTUAL.1), (WINDOW_WIDE.0, WINDOW_WIDE.1)] {
             cx.update(|window, cx| {
                 settings.update(cx, |this, cx| this.show_hotkeys(cx));
@@ -1469,7 +1501,7 @@ mod capture_tests {
                 bound_in,
                 "{action}: changed where it is bound"
             );
-            for chord in ["cmd-c", "cmd-v"] {
+            for chord in [shared.as_str()] {
                 let (any, page) = cx.update(|_, cx| {
                     let live = crate::app::live_keymap(cx);
                     let name = |held: Vec<(core_keymap::DefaultKey, core_keymap::Source)>| {
@@ -2136,11 +2168,20 @@ mod capture_tests {
                 .collect();
             let chord = before[listed[0]].clone();
             assert!(!listed.is_empty(), "{action}: its chord seeds the list");
+            // Whether another action runs the chord (from the live keymap:
+            // off macOS the thinking toggle's Ctrl+T opens a tab too). A
+            // held chord's chip is edged as in use before and after; a free
+            // one never is.
+            let held = cx.update(|_, cx| {
+                let live = crate::app::live_keymap(cx);
+                !core_keymap::page_holders(&chord, action, &live.defaults, &live.user).is_empty()
+            });
             for index in &listed {
                 assert!(
-                    shown(&mut cx, format!("shortcut-chip-free-{action}-{index}"))
+                    shown(&mut cx, format!("shortcut-chip-free-{action}-{index}")) == !held
+                        && shown(&mut cx, format!("shortcut-chip-in-use-{action}-{index}")) == held
                         && !shown(&mut cx, format!("shortcut-duplicate-{action}-{index}")),
-                    "{action}: chip {index} is not marked before the chord is pressed"
+                    "{action}: chip {index} is marked as its holders make it (held = {held}) before the chord is pressed"
                 );
             }
 
@@ -2173,7 +2214,11 @@ mod capture_tests {
                 !new_tab.get() && !thinking.get(),
                 "{action}: the chord ran no action while it was captured"
             );
-            assert_eq!(conflict, None, "{action}: no other action holds it");
+            assert_eq!(
+                conflict.is_some(),
+                held,
+                "{action}: the pressed chord's note names its other holders, if any"
+            );
             for index in &listed {
                 assert_eq!(
                     notes[*index].1.as_deref(),
@@ -2211,9 +2256,10 @@ mod capture_tests {
             assert_eq!(after.len(), before.len() + 1, "{action}: one chip more");
             for index in &listed {
                 assert!(
-                    shown(&mut cx, format!("shortcut-chip-free-{action}-{index}"))
+                    shown(&mut cx, format!("shortcut-chip-free-{action}-{index}")) == !held
+                        && shown(&mut cx, format!("shortcut-chip-in-use-{action}-{index}")) == held
                         && !shown(&mut cx, format!("shortcut-duplicate-{action}-{index}")),
-                    "{action}: chip {index} is marked no more"
+                    "{action}: chip {index} is marked no more (held = {held})"
                 );
             }
             assert!(
