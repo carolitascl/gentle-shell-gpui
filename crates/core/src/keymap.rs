@@ -600,12 +600,13 @@ pub fn replaced_warning(entry: &Binding, bound: &[DefaultKey]) -> Option<Issue> 
     })
 }
 
-/// Applies one user binding to `bound`: an unbind (`"action": null`) drops
-/// every default it takes over, and a binding that runs an action is added
-/// after them (it never hides another action's entry on the same keys: the
-/// rows keep both, and the later one runs).
+/// Applies one user binding to `bound`, the reload's running list for the
+/// replacement warnings: drops every entry whose keys it takes over
+/// (including an unbind, `"action": null`), and records the new binding
+/// when it runs an action. The Keyboard page lists what runs now by its own
+/// rule ([`effective`]): an entry of another action hides no default there.
 pub fn apply_binding(bound: &mut Vec<DefaultKey>, entry: &Binding) {
-    bound.retain(|b| !replaces(entry, b));
+    bound.retain(|b| !takes(entry, b));
     if let Some(action) = &entry.action {
         bound.push(DefaultKey {
             keys: entry.keys.clone(),
