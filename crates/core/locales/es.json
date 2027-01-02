@@ -1296,7 +1296,7 @@
   "session.history_panel.legend_select": "seleccionar y salir",
   "session.history_panel.legend_preview": "vista previa",
   "session.history_panel.delete_title": "¿Eliminar este prompt del historial?",
-  "session.history_panel.delete_why": "Todas sus copias salen del historial de prompts, compartido con la app de terminal Gentle Shell, y una marca de ocultación impide que vuelva a aparecer.",
+  "session.history_panel.delete_why": "El prompt sale del historial de Gentle Shell, compartido con la app de terminal, y una marca de ocultación impide que vuelva a aparecer. Las copias en el historial propio de Pi solo se ocultan y siguen en el disco.",
   "session.history_panel.delete_why_project": "Las copias en este proyecto salen del historial de prompts, compartido con la app de terminal Gentle Shell; las copias en otros proyectos solo se ocultan, y una marca de ocultación impide que el prompt vuelva a aparecer.",
   "session.history_panel.delete_ok": "Eliminar",
   "session.history_panel.discard_title": "¿Apartar la lista de ocultos ilegible?",
