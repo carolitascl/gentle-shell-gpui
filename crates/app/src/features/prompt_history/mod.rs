@@ -1,8 +1,8 @@
 //! The persistent prompt history: the store the Gentle Shell TUI's
 //! prompt-history extension reads and writes. The app remembers a prompt
 //! when it is sent and lists the store in the composer's history panel;
-//! whether anything is remembered follows the preference the TUI's
-//! Customize honors. The pure rules are `gentle_core::prompt_history`; this
+//! whether anything is remembered follows the app's own capture preference,
+//! a file of its own. The pure rules are `gentle_core::prompt_history`; this
 //! feature owns the files, off the UI thread.
 
 use std::io::{self, Write as _};
@@ -32,18 +32,17 @@ pub fn capture(cwd: PathBuf, text: String, cx: &App) {
 }
 
 /// The capture preference as it stands, read from its file on every call:
-/// the settings screen shows what the next prompt will do, and a change
-/// made in the TUI shows on the next draw. It reads a file and the
+/// the settings screen and the history panel show what the next prompt
+/// will do, and a change shows on the next draw. It reads a file and the
 /// environment; the caller keeps it off the UI thread.
 pub fn setting() -> Resolution {
     policy::resolve(&roots::resolve().config)
 }
 
-/// The same for the history panel, after the leading copy of the
-/// preference, `~/.pi/gentle-ai/history-capture.json`, has been copied
-/// into the folder the panel reads.
+/// The capture preference for the history panel: the app's own, the same
+/// `setting()` answers.
 pub fn panel_setting() -> Resolution {
-    policy::resolve_for_panel(&roots::resolve().config)
+    setting()
 }
 
 /// The preference's file, to name it when it cannot be used.
@@ -69,18 +68,13 @@ pub fn capture_notice_key(setting: &Resolution) -> Option<&'static str> {
     })
 }
 
-/// Turn capture on or off and save it, as the TUI's Customize does, in
-/// every folder the preference is read from: the launcher's config and
-/// where the extension's own rule keeps it. A missing file is created; a
-/// malformed or unreadable one in either is left as it is, nothing is
-/// written, and the error names the file to fix or remove.
+/// Turn capture on or off and save it, as the TUI's Customize does, in the
+/// one file the app reads, the launcher's `history-capture.json`. A missing
+/// file is created; a malformed or unreadable one is left as it is, nothing
+/// is written, and the error names the file to fix or remove.
 pub fn set_enabled(enabled: bool) -> io::Result<()> {
     let choice = if enabled { Policy::On } else { Policy::Off };
-    policy::write_everywhere(
-        &roots::resolve().config,
-        &[roots::extension_config()],
-        choice,
-    )
+    policy::write(&roots::resolve().config, choice)
 }
 
 /// The prompts a scope lists, drained from the store; it reads files, so/// the caller keeps it off the UI thread.

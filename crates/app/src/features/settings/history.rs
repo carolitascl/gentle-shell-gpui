@@ -1,7 +1,7 @@
 //! Configuration › History: whether the prompts sent are remembered in the
-//! prompt history store. One row, the capture switch, as the Gentle Shell
-//! TUI's Customize › History has it: the two share the preference file, so
-//! the notes say when a variable or a damaged file takes the choice away.
+//! prompt history store. One row, the capture switch, with the app's own
+//! preference file (the terminal's is its own), so the notes say when a
+//! variable or a damaged file takes the choice away.
 
 use crate::features::prompt_history;
 use crate::shared::language;

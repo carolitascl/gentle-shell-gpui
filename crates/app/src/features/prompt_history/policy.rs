@@ -1,13 +1,14 @@
-//! The capture preference's file, `<config>/history-capture.json`, shared
-//! with the TUI's Customize menu and read for every use, so a toggle applies
-//! without a restart. The rules of the value are
-//! `gentle_core::prompt_history::policy`.
+//! The capture preference's file, `<config>/history-capture.json`: the
+//! one in the folder of the Shell the app runs, the app's own choice and
+//! independent of the one the TUI's Customize keeps in `~/.pi/gentle-ai`.
+//! It is read for every use, so a change applies without a restart. The
+//! rules of the value are `gentle_core::prompt_history::policy`.
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use gentle_core::prompt_history::policy::{self, Policy, Preference, Resolution, Source};
+use gentle_core::prompt_history::policy::{self, Policy, Preference, Resolution};
 
 /// What decides capture right now: the environment value, else this
 /// file. The variable is read from the environment the backend runs with,
@@ -15,44 +16,6 @@ use gentle_core::prompt_history::policy::{self, Policy, Preference, Resolution, 
 pub(super) fn resolve(config: &Path) -> Resolution {
     let environment = pi_rpc::backend().env(policy::ENV);
     resolve_with(config, environment.as_deref())
-}
-
-/// The same for the history panel, after the leading copy has been made
-/// to say what it does: the one read that copies.
-pub(super) fn resolve_for_panel(config: &Path) -> Resolution {
-    let environment = pi_rpc::backend().env(policy::ENV);
-    sync_with(config, leading_config().as_deref(), environment.as_deref())
-}
-
-/// Where the leading copy of the preference lives, `~/.pi/gentle-ai` on
-/// this computer whatever folder the Shell's config is in.
-fn leading_config() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".pi").join("gentle-ai"))
-}
-
-/// The same with the leading folder given: when `leading` has a sound
-/// preference, `config`'s copy is made to say the same before it is read.
-/// A missing or damaged leading file leaves the copy as it is, a copy
-/// nobody can use is never rewritten, and a copy that fails is not
-/// reported: the read goes on with what the copy says.
-pub(super) fn sync_with(
-    config: &Path,
-    leading: Option<&Path>,
-    environment: Option<&str>,
-) -> Resolution {
-    if let Some(leading) = leading {
-        let from = resolve_with(leading, None);
-        if from.source != Source::Default && !from.malformed {
-            let to = resolve_with(config, None);
-            if !to.malformed && to.preference != from.preference {
-                let _ = super::replace_private(
-                    &config.join(policy::FILE),
-                    &policy::serialize_preference(from.preference),
-                );
-            }
-        }
-    }
-    resolve_with(config, environment)
 }
 
 /// The same with the environment value given, for the tests.
@@ -70,7 +33,6 @@ pub(super) fn resolve_with(config: &Path, environment: Option<&str>) -> Resoluti
 /// file next to it that takes its place by a rename, for this user alone.
 /// A malformed or unreadable preference is reported and never rewritten:
 /// fix or remove the file by hand.
-#[cfg(test)]
 pub(super) fn write(config: &Path, choice: Policy) -> io::Result<()> {
     if resolve_with(config, None).malformed {
         return Err(io::Error::other(format!(
@@ -83,42 +45,9 @@ pub(super) fn write(config: &Path, choice: Policy) -> io::Result<()> {
         &policy::serialize_preference(choice),
     )
 }
-/// Save the preference in `config` and then in every folder of `others`,
-/// once each: the launcher keeps one copy and the extension's own rule
-/// another, and the switch must leave them saying the same thing. A file
-/// that is missing is created; a malformed or unreadable one in any of the
-/// folders is reported first and nothing is written anywhere.
-pub(super) fn write_everywhere(
-    config: &Path,
-    others: &[PathBuf],
-    choice: Policy,
-) -> io::Result<()> {
-    let mut folders: Vec<&Path> = vec![config];
-    for other in others {
-        if !folders.contains(&other.as_path()) {
-            folders.push(other);
-        }
-    }
-    for folder in &folders {
-        if resolve_with(folder, None).malformed {
-            return Err(io::Error::other(format!(
-                "{} is malformed or unreadable; it is left as it is",
-                folder.join(policy::FILE).display()
-            )));
-        }
-    }
-    for folder in folders {
-        super::replace_private(
-            &folder.join(policy::FILE),
-            &policy::serialize_preference(choice),
-        )?;
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
-    use super::sync_with;
     use super::*;
     use gentle_core::prompt_history::policy::{Policy, Source};
     use std::path::PathBuf;
@@ -128,77 +57,20 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_writes_the_preference_in_every_folder() {
-        let base = config("everywhere");
+    fn the_switch_writes_the_launchers_file_only() {
+        let base = config("launchers-only");
         let _ = fs::remove_dir_all(&base);
         let launcher = base.join("gentle-ai");
-        let extension = base.join("pi-gentle-ai");
-        fs::create_dir_all(&launcher).unwrap();
+        let other = base.join("pi-gentle-ai");
 
-        write_everywhere(&launcher, std::slice::from_ref(&extension), Policy::On).unwrap();
+        write(&launcher, Policy::On).unwrap();
 
         assert_eq!(
             fs::read_to_string(launcher.join(policy::FILE)).unwrap(),
-            policy::serialize_preference(Policy::On)
-        );
-        assert_eq!(
-            fs::read_to_string(extension.join(policy::FILE)).unwrap(),
             policy::serialize_preference(Policy::On),
-            "the other folder, created when missing, says the same"
+            "a missing file is created in the launcher's folder"
         );
-        write_everywhere(&launcher, std::slice::from_ref(&extension), Policy::Off).unwrap();
-        assert_eq!(
-            fs::read_to_string(extension.join(policy::FILE)).unwrap(),
-            policy::serialize_preference(Policy::Off)
-        );
-        fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
-    fn a_malformed_file_in_any_folder_keeps_every_file_as_it_was() {
-        let base = config("everywhere-malformed");
-        let _ = fs::remove_dir_all(&base);
-        let launcher = base.join("gentle-ai");
-        let extension = base.join("pi-gentle-ai");
-        fs::create_dir_all(&launcher).unwrap();
-        fs::create_dir_all(&extension).unwrap();
-        write(&launcher, Policy::Off).unwrap();
-        fs::write(extension.join(policy::FILE), "{not the preference").unwrap();
-
-        let error =
-            write_everywhere(&launcher, std::slice::from_ref(&extension), Policy::On).unwrap_err();
-
-        assert!(
-            error.to_string().contains(&extension.display().to_string()),
-            "{error}"
-        );
-        assert_eq!(
-            fs::read_to_string(launcher.join(policy::FILE)).unwrap(),
-            policy::serialize_preference(Policy::Off),
-            "the sound file is not changed"
-        );
-        assert_eq!(
-            fs::read_to_string(extension.join(policy::FILE)).unwrap(),
-            "{not the preference",
-            "the malformed file is not rewritten"
-        );
-        fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
-    fn one_folder_named_twice_is_written_once() {
-        let base = config("everywhere-same");
-        let _ = fs::remove_dir_all(&base);
-        let launcher = base.join("gentle-ai");
-        fs::create_dir_all(&launcher).unwrap();
-
-        write_everywhere(&launcher, std::slice::from_ref(&launcher), Policy::On).unwrap();
-
-        assert_eq!(
-            fs::read_dir(&launcher).unwrap().count(),
-            1,
-            "one file, no temporary left"
-        );
+        assert!(!other.exists(), "no other folder is written");
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -239,87 +111,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn synced(name: &str, leading: Option<&str>, copy: &str) -> (bool, String, usize) {
-        let base = config(&format!("sync-{name}"));
-        let _ = fs::remove_dir_all(&base);
-        let from = base.join("leading");
-        let to = base.join("copy");
-        fs::create_dir_all(&to).unwrap();
-        fs::write(to.join(policy::FILE), copy).unwrap();
-        let leading = leading.map(|text| {
-            fs::create_dir_all(&from).unwrap();
-            fs::write(from.join(policy::FILE), text).unwrap();
-            from.as_path()
-        });
-
-        let resolution = sync_with(&to, leading, None);
-
-        (
-            resolution.enabled,
-            fs::read_to_string(to.join(policy::FILE)).unwrap(),
-            fs::read_dir(&to).unwrap().count(),
-        )
-    }
-
-    const OFF_FILE: &str = r#"{"schema":"gentle-pi.history-capture/v1","policy":"off"}"#;
-
-    #[test]
-    fn a_leading_preference_on_is_copied_over_an_off_one() {
-        let (enabled, text, _) = synced(
-            "on",
-            Some(&policy::serialize_preference(Policy::On)),
-            OFF_FILE,
-        );
-        assert!(enabled, "the leading file decides");
-        assert_eq!(
-            text,
-            policy::serialize_preference(Policy::On),
-            "the copy says what the leading file says"
-        );
-    }
-
-    #[test]
-    fn a_leading_preference_off_is_copied_over_an_on_one() {
-        let (enabled, text, _) = synced(
-            "off",
-            Some(OFF_FILE),
-            &policy::serialize_preference(Policy::On),
-        );
-        assert!(!enabled, "the panel stays closed");
-        assert_eq!(
-            text,
-            policy::serialize_preference(Policy::Off),
-            "the copy says what the leading file says"
-        );
-    }
-
-    #[test]
-    fn a_missing_leading_preference_leaves_the_copy_as_it_is() {
-        let (enabled, text, _) = synced("missing", None, &policy::serialize_preference(Policy::On));
-        assert!(enabled, "the copy answers on its own");
-        assert_eq!(
-            text,
-            policy::serialize_preference(Policy::On),
-            "nothing is written"
-        );
-    }
-
-    #[test]
-    fn an_equal_preference_and_a_damaged_copy_are_not_rewritten() {
-        let on = policy::serialize_preference(Policy::On);
-        assert_eq!(
-            synced("equal", Some(&on), &on).2,
-            1,
-            "a copy that already agrees is left alone: no temporary file"
-        );
-        let (enabled, text, _) = synced("damaged", Some(&on), "{not the preference");
-        assert!(!enabled);
-        assert_eq!(
-            text, "{not the preference",
-            "a damaged copy is never rewritten"
-        );
-    }
-
     #[test]
     fn a_read_outside_the_panel_copies_nothing() {
         let base = config("sync-plain");
@@ -347,52 +138,181 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    #[test]
-    fn a_damaged_leading_file_does_not_destroy_a_sound_copy() {
-        let base = config("sync-damaged-leading");
-        let _ = fs::remove_dir_all(&base);
-        let from = base.join("leading");
-        fs::create_dir_all(&from).unwrap();
-        fs::write(from.join(policy::FILE), "{not the preference").unwrap();
-        let to = base.join("copy");
-        fs::create_dir_all(&to).unwrap();
-        let path = to.join(policy::FILE);
-        fs::write(&path, policy::serialize_preference(Policy::On)).unwrap();
-        let before = fs::read(&path).unwrap();
-
-        let seen = sync_with(&to, Some(from.as_path()), None);
-
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            before,
-            "a sound copy is not rewritten from a file nobody can use"
+    /// The same test again in a process whose homes are a scratch folder,
+    /// as the layout tests do: `panel_setting` and `set_enabled` read the
+    /// homes the launcher resolves. True once the child has run.
+    fn isolated(name: &str) -> bool {
+        const MARKER: &str = "GPUI_HISTORY_POLICY_TEST_CHILD";
+        if std::env::var(MARKER).ok().as_deref() == Some(name) {
+            return false;
+        }
+        let root =
+            std::env::temp_dir().join(format!("gs-history-isolated-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.arg(name).arg("--exact").arg("--nocapture");
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "GENTLE_SHELL_GPUI_DATA_DIR",
+            "PI_CODING_AGENT_DIR",
+            "GENTLE_SHELL_USER_PI_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+        ] {
+            command.env(key, root.join(key));
+        }
+        // No home of its own: the isolated agent folder is the default.
+        command
+            .env_remove("GENTLE_SHELL_HOME")
+            .env_remove("GENTLE_PI_CONFIG_HOME")
+            .env("GENTLE_SHELL_CONFIG", root.join("config.json"))
+            .env("GENTLE_SHELL_ARGS", "")
+            .env("TMPDIR", &root)
+            .env(MARKER, name)
+            .current_dir(&root);
+        let output = command.output().expect("run the isolated history test");
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            output.status.success(),
+            "the isolated history test failed: {}\n{}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
-        assert!(seen.enabled, "the copy still decides");
-        fs::remove_dir_all(&base).unwrap();
+        true
+    }
+
+    /// Where the child process's launcher keeps the preference: beside the
+    /// isolated agent folder, as a first run resolves it, with nothing set.
+    fn launcher_config() -> PathBuf {
+        home().join(".gentle-shell").join("gentle-ai")
+    }
+
+    /// The child process's scratch home.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap())
+    }
+
+    /// Where the extension's own rule keeps the preference in the child
+    /// process: `~/.pi/gentle-ai` under its scratch home.
+    fn leading_config() -> PathBuf {
+        home().join(".pi").join("gentle-ai")
+    }
+
+    /// The preference as the child process finds it: `launcher` in the
+    /// launcher's folder, `leading` in the extension's (`None`: no file).
+    /// Returns both files.
+    fn homes(launcher: &str, leading: Option<&str>) -> (PathBuf, PathBuf) {
+        let launcher_file = super::super::preference_file();
+        assert_eq!(
+            launcher_file.parent(),
+            Some(launcher_config().as_path()),
+            "the app resolves the launcher's folder"
+        );
+        let leading_file = leading_config().join(policy::FILE);
+        assert_ne!(
+            launcher_file.parent(),
+            Some(leading_config().as_path()),
+            "the two folders differ, as on a computer with both installed"
+        );
+        fs::create_dir_all(launcher_file.parent().unwrap()).unwrap();
+        fs::write(&launcher_file, launcher).unwrap();
+        if let Some(leading) = leading {
+            fs::create_dir_all(leading_config()).unwrap();
+            fs::write(&leading_file, leading).unwrap();
+        }
+        (launcher_file, leading_file)
+    }
+
+    const OFF_FILE: &str = r#"{"schema":"gentle-pi.history-capture/v1","policy":"off"}"#;
+    /// `on` without the trailing newline a write adds: a file that says
+    /// the same as the written one with other bytes.
+    const ON_FILE: &str = r#"{"schema":"gentle-pi.history-capture/v1","policy":"on"}"#;
+
+    #[test]
+    fn the_panel_reads_the_launchers_file_and_leaves_the_leading_one_alone() {
+        if isolated(
+            "features::prompt_history::policy::tests::the_panel_reads_the_launchers_file_and_leaves_the_leading_one_alone",
+        ) {
+            return;
+        }
+        let (launcher, leading) = homes(OFF_FILE, Some(ON_FILE));
+
+        let panel = super::super::panel_setting();
+        let setting = super::super::setting();
+
+        assert!(!panel.enabled, "the launcher's file decides the panel");
+        assert_eq!(panel.preference, Policy::Off);
+        assert!(!setting.enabled, "and the settings screen");
+        assert_eq!(
+            fs::read_to_string(&launcher).unwrap(),
+            OFF_FILE,
+            "a read never writes the launcher's file"
+        );
+        assert_eq!(
+            fs::read_to_string(&leading).unwrap(),
+            ON_FILE,
+            "nor the leading one"
+        );
     }
 
     #[test]
-    fn an_unreadable_leading_file_does_not_destroy_a_sound_copy() {
-        let base = config("sync-unreadable-leading");
-        let _ = fs::remove_dir_all(&base);
-        // A folder where the file should be: it cannot be read as a file.
-        let from = base.join("leading");
-        fs::create_dir_all(from.join(policy::FILE)).unwrap();
-        let to = base.join("copy");
-        fs::create_dir_all(&to).unwrap();
-        let path = to.join(policy::FILE);
-        fs::write(&path, policy::serialize_preference(Policy::On)).unwrap();
-        let before = fs::read(&path).unwrap();
+    fn the_switch_changes_the_launchers_file_only() {
+        if isolated(
+            "features::prompt_history::policy::tests::the_switch_changes_the_launchers_file_only",
+        ) {
+            return;
+        }
+        let (launcher, leading) = homes(OFF_FILE, Some(ON_FILE));
 
-        let seen = sync_with(&to, Some(from.as_path()), None);
+        super::super::set_enabled(true).unwrap();
 
         assert_eq!(
-            fs::read(&path).unwrap(),
-            before,
-            "a sound copy is left as it is"
+            fs::read_to_string(&launcher).unwrap(),
+            policy::serialize_preference(Policy::On),
+            "the launcher's file says the new choice"
         );
-        assert!(seen.enabled, "the copy still decides");
-        fs::remove_dir_all(&base).unwrap();
+        assert!(super::super::panel_setting().enabled);
+        assert!(super::super::setting().enabled);
+        assert_eq!(
+            fs::read_to_string(&leading).unwrap(),
+            ON_FILE,
+            "the leading file keeps its bytes"
+        );
+
+        super::super::set_enabled(false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&launcher).unwrap(),
+            policy::serialize_preference(Policy::Off)
+        );
+        assert!(!super::super::setting().enabled);
+        assert_eq!(
+            fs::read_to_string(&leading).unwrap(),
+            ON_FILE,
+            "the leading file keeps its bytes"
+        );
+    }
+
+    #[test]
+    fn a_read_creates_no_leading_file() {
+        if isolated("features::prompt_history::policy::tests::a_read_creates_no_leading_file") {
+            return;
+        }
+        let (launcher, leading) = homes(policy::serialize_preference(Policy::Off).as_str(), None);
+
+        let panel = super::super::panel_setting();
+        super::super::set_enabled(true).unwrap();
+
+        assert!(!panel.enabled);
+        assert!(!leading.exists(), "the leading file is never created");
+        assert!(!leading_config().exists(), "nor its folder");
+        assert!(launcher.exists());
     }
 
     #[test]
