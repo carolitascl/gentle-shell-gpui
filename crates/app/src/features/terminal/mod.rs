@@ -28,7 +28,7 @@ use paste::{
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -348,6 +348,10 @@ pub struct TerminalView {
     double_interrupt: DoubleInterrupt,
     /// Counts the close hints shown, so each one runs its own fade.
     close_hints: u64,
+    /// The presses this pane sent to the shell, by key and modifiers: a
+    /// release (key event types) goes out only for one of them, so a press
+    /// the app kept (text the input handler delivered) is never released.
+    sent_presses: HashSet<(String, gpui_kit::Modifiers)>,
     /// The shell's output repaints at most ~30 times a second.
     stream_pace: ui::StreamPace,
     /// The syntax the shell reads, so a dropped or pasted path is quoted
@@ -947,6 +951,7 @@ impl TerminalView {
             shell_idle,
             double_interrupt: DoubleInterrupt::default(),
             close_hints: 0,
+            sent_presses: HashSet::new(),
             stream_pace: Default::default(),
             shell_kind,
             local_shell,
@@ -1780,6 +1785,7 @@ impl TerminalView {
             ),
             interrupt,
             event.is_held,
+            ks,
             cx,
         );
     }
@@ -1847,6 +1853,7 @@ impl TerminalView {
             ),
             interrupt,
             held,
+            ks,
             cx,
         );
     }
@@ -1859,11 +1866,20 @@ impl TerminalView {
 
     /// Sends a key's encoded bytes to the shell. The interrupt always reaches
     /// it, a closing press too; a key with no bytes (a bare modifier) sends
-    /// nothing and keeps the event going.
-    fn send_key(&mut self, bytes: Vec<u8>, interrupt: bool, held: bool, cx: &mut Context<Self>) {
+    /// nothing and keeps the event going. A press that goes out is remembered
+    /// for its release ([`Self::release_key`]).
+    fn send_key(
+        &mut self,
+        bytes: Vec<u8>,
+        interrupt: bool,
+        held: bool,
+        ks: &Keystroke,
+        cx: &mut Context<Self>,
+    ) {
         if bytes.is_empty() {
             return;
         }
+        self.sent_presses.insert((ks.key.clone(), ks.modifiers));
         let outcome = if interrupt {
             self.press_interrupt(held, cx)
         } else {
@@ -1913,13 +1929,17 @@ impl TerminalView {
     }
 
     /// A release: told only to a program that asked for event types, in the
-    /// `CSI u` form whatever the press was.
+    /// `CSI u` form whatever the press was, and only for a press this pane
+    /// sent: one the app kept has no release to report.
     fn release_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) {
         let modes = self.key_modes();
         if !modes
             .keyboard
             .contains(rio_vt::ansi::KeyboardModes::REPORT_EVENT_TYPES)
         {
+            return;
+        }
+        if !self.sent_presses.remove(&(ks.key.clone(), ks.modifiers)) {
             return;
         }
         let bytes = keys::encode(
@@ -5297,6 +5317,51 @@ mod tests {
         assert_eq!(typed_bytes(&rx), b"@", "off again: Option composes");
     }
 
+    /// A program that asked for key event types (the Kitty keyboard
+    /// protocol) gets no release of a press the app kept: with Option
+    /// composing, macOS text input delivers Option+2 as `@` itself, and the
+    /// key up that follows writes nothing more to the PTY.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn no_release_reaches_the_shell_for_a_press_the_app_kept(cx: &mut gpui::TestAppContext) {
+        let (host, cx, rx) = captured_pane(cx, Some(waiting_argv()), vec![]);
+        let option_two = focused_alt_two(cx, &host, &rx);
+        let view = cx.update(|_, cx| host.read_with(cx, |host, _| host.terminal.clone()));
+        use super::pane_tests::program_wrote;
+        program_wrote(&view, cx, b"\x1b[>2u");
+        let _ = typed_bytes(&rx);
+
+        let ctrl_up = gpui_kit::Keystroke {
+            modifiers: gpui_kit::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            key: "up".into(),
+            key_char: None,
+        };
+        cx.simulate_event(gpui_kit::KeyDownEvent {
+            keystroke: ctrl_up.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: ctrl_up });
+        assert_eq!(
+            typed_bytes(&rx),
+            b"\x1b[1;5A\x1b[1;5:3A",
+            "a press that reached the shell is released to the program"
+        );
+
+        cx.update(|window, cx| window.dispatch_keystroke(option_two.clone(), cx));
+        cx.simulate_event(gpui_kit::KeyUpEvent {
+            keystroke: option_two,
+        });
+        assert_eq!(
+            typed_bytes(&rx),
+            b"@",
+            "the text, and no release of a press that never reached the shell"
+        );
+    }
+
     /// The same setting on Windows, where AltGr arrives as Ctrl+Alt with
     /// the platform's character flag: off, the chord is text and the pane
     /// types nothing itself; on, it is Meta of Ctrl+2.
@@ -7583,7 +7648,7 @@ bind '"\C-v": "handed\n"'
 
     /// What the program in the pane wrote: its modes follow.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn program_wrote(
+    pub(super) fn program_wrote(
         view: &gpui_kit::Entity<super::TerminalView>,
         cx: &mut gpui::VisualTestContext,
         bytes: &[u8],
