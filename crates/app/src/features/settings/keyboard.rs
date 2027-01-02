@@ -41,6 +41,9 @@ struct Capture {
     /// The action's shortcuts as they will be saved: the ones it had when the
     /// change began, less the chips removed, plus each chord captured.
     shortcuts: Vec<String>,
+    /// The keys pressed last repeat a chip (they were not added again), so
+    /// those chips are marked as repeated.
+    repeated: bool,
 }
 
 impl KeymapUi {
@@ -182,25 +185,20 @@ impl SettingsView {
             } else {
                 let keys =
                     core_keymap::capture_next(capture.keys.as_deref(), &stroke, leader.as_deref());
-                capture.conflict = core_keymap::conflict(
-                    &capture.action,
-                    &keys,
-                    capture.context.as_deref(),
-                    &live.defaults,
-                    &live.user,
-                );
+                capture.conflict =
+                    core_keymap::page_conflict(&capture.action, &keys, &live.defaults, &live.user);
                 capture.keys = Some(keys.clone());
                 // A whole chord joins the list (once); the leader alone still
                 // waits for its key.
                 let lone_leader = leader.as_deref().is_some_and(|leader| {
                     keys.split_whitespace().count() == 1 && core_keymap::same_keys(&keys, leader)
                 });
-                if !lone_leader
-                    && !capture
+                capture.repeated = !lone_leader
+                    && capture
                         .shortcuts
                         .iter()
-                        .any(|listed| core_keymap::same_keys(listed, &keys))
-                {
+                        .any(|listed| core_keymap::same_keys(listed, &keys));
+                if !lone_leader && !capture.repeated {
                     capture.shortcuts.push(keys);
                 }
             }
@@ -219,6 +217,7 @@ impl SettingsView {
             conflict: None,
             leader: false,
             shortcuts: row.keys.iter().map(|key| key.keys.clone()).collect(),
+            repeated: false,
         });
         cx.notify();
     }
@@ -234,6 +233,7 @@ impl SettingsView {
             conflict: None,
             leader: true,
             shortcuts: Vec::new(),
+            repeated: false,
         });
         cx.notify();
     }
@@ -484,7 +484,8 @@ impl SettingsView {
     /// What the chip at `index` says under its keys: the other actions that
     /// run them where the change applies (the context too when it differs
     /// from the change's), in the words the rows name them; and whether an
-    /// earlier chip presses the same keys. `None` for either when not.
+    /// earlier chip presses the same keys, or the keys pressed last
+    /// (a chord the list already had). `None` for either when not.
     fn chip_notes(
         &self,
         capture: &Capture,
@@ -495,13 +496,9 @@ impl SettingsView {
         cx: &App,
     ) -> (Option<String>, Option<String>) {
         let mut names: Vec<String> = Vec::new();
-        for (holder, _) in core_keymap::page_holders(
-            keys,
-            capture.context.as_deref(),
-            &capture.action,
-            &live.defaults,
-            &live.user,
-        ) {
+        for (holder, _) in
+            core_keymap::page_holders(keys, &capture.action, &live.defaults, &live.user)
+        {
             let title = language::text_or(
                 cx,
                 &core_keymap::action_text_key(&holder.action),
@@ -523,11 +520,14 @@ impl SettingsView {
                 .replace("{actions}", &names.join(", "))
         });
         // Every chip of a group that presses the same keys, the first too.
-        let duplicate = shortcuts
+        let pressed = capture.keys.as_deref();
+        let duplicate = (shortcuts
             .iter()
             .enumerate()
             .any(|(other, listed)| other != index && core_keymap::same_keys(listed, keys))
-            .then(|| language::text(cx, "settings.keyboard.shortcuts.duplicated"));
+            || (capture.repeated
+                && pressed.is_some_and(|pressed| core_keymap::same_keys(pressed, keys))))
+        .then(|| language::text(cx, "settings.keyboard.shortcuts.duplicated"));
         (in_use, duplicate)
     }
 
@@ -734,7 +734,6 @@ impl SettingsView {
                     // its entry took over another action's default.
                     let in_use = !core_keymap::page_holders(
                         &key.keys,
-                        None,
                         &row.action,
                         &live.defaults,
                         &live.user,
@@ -1310,12 +1309,6 @@ mod capture_tests {
                 cx,
             );
             let live = crate::app::live_keymap(cx);
-            // Where the change applies: the chord's holders are counted there.
-            let change = core_keymap::rows(&live.actions, &live.defaults, &live.user)
-                .into_iter()
-                .find(|row| row.action == ACTION)
-                .unwrap()
-                .context;
             let (keys, held): (String, Vec<_>) = live
                 .defaults
                 .iter()
@@ -1323,13 +1316,7 @@ mod capture_tests {
                 .map(|d| {
                     (
                         d.keys.clone(),
-                        core_keymap::page_holders(
-                            &d.keys,
-                            change.as_deref(),
-                            ACTION,
-                            &live.defaults,
-                            &live.user,
-                        ),
+                        core_keymap::page_holders(&d.keys, ACTION, &live.defaults, &live.user),
                     )
                 })
                 .max_by_key(|(_, held)| held.len())
@@ -1369,23 +1356,13 @@ mod capture_tests {
         const ACTION: &str = "gentle::FocusFiles";
         cx.update(|_, cx| {
             let live = crate::app::live_keymap(cx);
-            let edit = core_keymap::rows(&live.actions, &live.defaults, &live.user)
-                .into_iter()
-                .find(|row| row.action == ACTION)
-                .unwrap()
-                .context;
             let mut one: Vec<core_keymap::DefaultKey> = live
                 .defaults
                 .iter()
                 .filter(|d| d.action != ACTION && !d.keys.contains(' '))
                 .filter_map(|d| {
-                    let held = core_keymap::page_holders(
-                        &d.keys,
-                        edit.as_deref(),
-                        ACTION,
-                        &live.defaults,
-                        &live.user,
-                    );
+                    let held =
+                        core_keymap::page_holders(&d.keys, ACTION, &live.defaults, &live.user);
                     (held.len() == 1).then(|| held.into_iter().next().unwrap().0)
                 })
                 .collect();
@@ -1457,6 +1434,164 @@ mod capture_tests {
         );
     }
 
+    /// A chip of a change names every other action that runs its keys in
+    /// any context (never the text field's own), with that context, and
+    /// takes the danger edge, whatever context the changed action is bound
+    /// in: cmd-c and cmd-v name the same holders for the session's thinking
+    /// toggle (GentleSession) as for New tab (everywhere). A chord only the
+    /// text field also runs stays free.
+    #[gpui::test]
+    fn a_chip_names_the_holders_of_every_context(cx: &mut TestAppContext) {
+        use crate::features::workspace::{isolated_with_shell, settings_capture_window};
+        use crate::shared::language;
+        const NAME: &str = "features::settings::keyboard::capture_tests::a_chip_names_the_holders_of_every_context";
+        if isolated_with_shell(NAME, false) {
+            return;
+        }
+        let (settings, mut cx) = settings_capture_window(cx);
+        const CONTEXTUAL: (&str, Option<&str>) = ("session::ToggleThinking", Some("GentleSession"));
+        const WINDOW_WIDE: (&str, Option<&str>) = ("gentle::NewTab", None);
+        // What the page counts for each chord, per changed action.
+        let mut counted: Vec<(String, Vec<String>)> = Vec::new();
+        for (action, bound_in) in [(CONTEXTUAL.0, CONTEXTUAL.1), (WINDOW_WIDE.0, WINDOW_WIDE.1)] {
+            cx.update(|window, cx| {
+                settings.update(cx, |this, cx| this.show_hotkeys(cx));
+                let _ = window.draw(cx);
+            });
+            start_change_of(&settings, &mut cx, action);
+            let edit = settings
+                .read_with(&cx, |s, _| {
+                    s.keymap.capture.as_ref().unwrap().context.clone()
+                })
+                .map(|c| c.to_string());
+            assert_eq!(
+                edit.as_deref(),
+                bound_in,
+                "{action}: changed where it is bound"
+            );
+            for chord in ["cmd-c", "cmd-v"] {
+                let (any, page) = cx.update(|_, cx| {
+                    let live = crate::app::live_keymap(cx);
+                    let name = |held: Vec<(core_keymap::DefaultKey, core_keymap::Source)>| {
+                        held.into_iter()
+                            .map(|(h, _)| {
+                                format!("{}:{}", h.action, h.context.as_deref().unwrap_or("-"))
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    (
+                        name(core_keymap::holders(
+                            chord,
+                            None,
+                            action,
+                            &live.defaults,
+                            &live.user,
+                        )),
+                        name(core_keymap::page_holders(
+                            chord,
+                            action,
+                            &live.defaults,
+                            &live.user,
+                        )),
+                    )
+                });
+                eprintln!(
+                    "HOLDERS {chord} ({action}, in {edit:?}): holders(any)={any:?} page_holders={page:?}"
+                );
+                let index = add_chip(&settings, &mut cx, chord);
+                let (in_use, _) = chip_notes(&settings, &cx, chord, index);
+                eprintln!("CHIP {chord} ({action}): {in_use:?}");
+                // Run by actions of other contexts (never the text field's).
+                assert!(
+                    page.iter().any(|named| {
+                        !named.rsplit_once(':').unwrap().1.starts_with("input::")
+                            && Some(named.rsplit_once(':').unwrap().1) != edit.as_deref()
+                    }),
+                    "{action}: {chord}: an action of another context runs it: {page:?}"
+                );
+                assert!(
+                    page.iter().all(|named| !named.starts_with("input::")),
+                    "{action}: {chord}: the ones of the text field are not counted: {page:?}"
+                );
+                // The chip names every one of them, with a context not its own.
+                let text =
+                    in_use.unwrap_or_else(|| panic!("{action}: {chord}: the chip says nothing"));
+                let prefix = cx.update(|_, cx| {
+                    language::text(cx, "settings.keyboard.shortcuts.in_use_by")
+                        .replace("{actions}", "")
+                });
+                assert!(text.starts_with(&prefix), "{action}: {chord}: {text}");
+                let (titles, in_context) = cx.update(|_, cx| {
+                    let live = crate::app::live_keymap(cx);
+                    (
+                        core_keymap::page_holders(chord, action, &live.defaults, &live.user)
+                            .into_iter()
+                            .map(|(holder, _)| {
+                                language::text_or(
+                                    cx,
+                                    &core_keymap::action_text_key(&holder.action),
+                                    &core_keymap::action_label(&holder.action),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                        language::text(cx, "settings.keyboard.shortcuts.in_context"),
+                    )
+                });
+                for (named, title) in page.iter().zip(&titles) {
+                    let context = named.rsplit_once(':').unwrap().1;
+                    let said = if Some(context) == edit.as_deref() {
+                        title.clone()
+                    } else {
+                        format!("{title} ({in_context} {context})")
+                    };
+                    assert!(
+                        text.contains(&said),
+                        "{action}: {chord}: {text} lacks {said}"
+                    );
+                }
+                assert!(
+                    shown(&mut cx, format!("shortcut-chip-in-use-{action}-{index}")),
+                    "{action}: {chord}: the chip has the danger edge"
+                );
+                counted.push((chord.to_string(), page));
+            }
+            // A chord only the text field also runs (taken from the live
+            // keymap, so no key is spelled here) stays free.
+            let free = cx
+                .update(|_, cx| {
+                    let live = crate::app::live_keymap(cx);
+                    live.defaults
+                        .iter()
+                        .filter(|d| d.action.starts_with("input::") && !d.keys.contains(' '))
+                        .find(|d| {
+                            core_keymap::holders(&d.keys, None, action, &live.defaults, &live.user)
+                                .iter()
+                                .all(|(h, _)| h.action.starts_with("input::"))
+                        })
+                        .map(|d| d.keys.clone())
+                })
+                .expect("a chord only the text field also runs");
+            let index = add_chip(&settings, &mut cx, &free);
+            let (in_use, _) = chip_notes(&settings, &cx, &free, index);
+            eprintln!("CHIP {free} ({action}): {in_use:?}");
+            assert_eq!(
+                in_use, None,
+                "{action}: {free}: a chord only the text field runs is free"
+            );
+            assert!(
+                shown(&mut cx, format!("shortcut-chip-free-{action}-{index}")),
+                "{action}: {free}: not edged as in use"
+            );
+        }
+        // The same chords, the same holders, for the change bound in a
+        // context as for the window-wide one.
+        let half = counted.len() / 2;
+        assert_eq!(counted.len() % 2, 0);
+        for (contextual, window_wide) in counted[..half].iter().zip(&counted[half..]) {
+            assert_eq!(contextual, window_wide);
+        }
+    }
+
     /// Outside a change, a row's key that another action also runs is edged
     /// with the danger color (marked `in-use` for tests); a free key keeps
     /// its usual look (`free`).
@@ -1485,7 +1620,6 @@ mod capture_tests {
                         .find(|(_, key)| {
                             !core_keymap::page_holders(
                                 &key.keys,
-                                None,
                                 &row.action,
                                 &live.defaults,
                                 &live.user,
@@ -1518,49 +1652,46 @@ mod capture_tests {
         ));
     }
 
-    /// A chord another action holds only in a different context says
-    /// nothing: there it doesn't run over this change.
+    /// A chord another action holds only in a different context is in use
+    /// all the same: the change (bound in its own context) names that action
+    /// with its context, and the chip takes the danger edge.
     #[gpui::test]
-    fn a_chord_held_only_in_another_context_says_nothing(cx: &mut TestAppContext) {
+    fn a_chord_held_only_in_another_context_is_in_use(cx: &mut TestAppContext) {
         use crate::features::workspace::{isolated_with_shell, settings_capture_window};
-        const NAME: &str = "features::settings::keyboard::capture_tests::a_chord_held_only_in_another_context_says_nothing";
+        use crate::shared::language;
+        const NAME: &str = "features::settings::keyboard::capture_tests::a_chord_held_only_in_another_context_is_in_use";
         if isolated_with_shell(NAME, false) {
             return;
         }
         let (settings, mut cx) = settings_capture_window(cx);
-        // An action changed in a context, and a chord of another action bound
-        // in a different one (taken from the live keymap, so no key is
-        // spelled here).
-        let (action, keys) = cx.update(|_, cx| {
+        // An action changed in a context, and the chord of another action
+        // bound only in a different one (taken from the live keymap, so no
+        // key is spelled here).
+        let (action, keys, holder) = cx.update(|_, cx| {
             let live = crate::app::live_keymap(cx);
             let row = core_keymap::rows(&live.actions, &live.defaults, &live.user)
                 .into_iter()
                 .find(|row| row.context.is_some())
                 .expect("an action changed in a context");
-            let held = |d: &core_keymap::DefaultKey, context: Option<&str>| {
-                !core_keymap::page_holders(
-                    &d.keys,
-                    context,
-                    &row.action,
-                    &live.defaults,
-                    &live.user,
-                )
-                .is_empty()
-            };
-            let d = live
+            let holder = live
                 .defaults
                 .iter()
                 .filter(|d| d.action != row.action)
-                // A chord held in a context of its own, not the row's: the
-                // row's change (in its context) doesn't meet it.
+                // A chord held in a context of its own, not the row's.
                 .find(|d| {
                     d.context.is_some()
                         && d.context != row.context
-                        && !held(d, row.context.as_deref())
-                        && held(d, d.context.as_deref())
+                        && !core_keymap::page_holders(
+                            &d.keys,
+                            &row.action,
+                            &live.defaults,
+                            &live.user,
+                        )
+                        .is_empty()
                 })
-                .expect("a chord another action holds only in another context");
-            (row.action.clone(), d.keys.clone())
+                .expect("a chord another action holds only in another context")
+                .clone();
+            (row.action.clone(), holder.keys.clone(), holder)
         });
         cx.update(|window, cx| {
             settings.update(cx, |this, cx| this.show_hotkeys(cx));
@@ -1568,10 +1699,28 @@ mod capture_tests {
         });
         start_change_of(&settings, &mut cx, &action);
         let index = add_chip(&settings, &mut cx, &keys);
-        assert_eq!(chip_notes(&settings, &cx, &keys, index).0, None);
+        // The chip names that action, with its context, and is edged as in use.
+        let text = chip_notes(&settings, &cx, &keys, index)
+            .0
+            .unwrap_or_else(|| panic!("a chord held in another context says nothing"));
+        let title = cx.update(|_, cx| {
+            language::text_or(
+                cx,
+                &core_keymap::action_text_key(&holder.action),
+                &core_keymap::action_label(&holder.action),
+            )
+        });
+        let context = holder.context.as_deref().expect("bound in a context");
+        let said = cx.update(|_, cx| {
+            format!(
+                "{title} ({} {context})",
+                language::text(cx, "settings.keyboard.shortcuts.in_context")
+            )
+        });
+        assert!(text.contains(&said), "{text} lacks {said}");
         assert!(
-            !shown(&mut cx, format!("shortcut-in-use-{action}-{index}")),
-            "a chord held only elsewhere says nothing"
+            shown(&mut cx, format!("shortcut-chip-in-use-{action}-{index}")),
+            "a chord held in another context is edged as in use"
         );
     }
 
@@ -1640,7 +1789,7 @@ mod capture_tests {
                     "{action}: the text field alone also runs its chord: {any:?}"
                 );
                 assert!(
-                    core_keymap::page_holders(&key.keys, None, action, &live.defaults, &live.user)
+                    core_keymap::page_holders(&key.keys, action, &live.defaults, &live.user)
                         .is_empty(),
                     "{action}: the page counts no holder"
                 );
@@ -1908,6 +2057,175 @@ mod capture_tests {
             "the chord ran no action while it was captured"
         );
     }
+    /// While a change waits for keys, pressing a chord that is already
+    /// among the chips adds nothing and marks those chips as repeated: the
+    /// danger edge and the duplicate text under each, nothing dispatched to
+    /// the action the chord runs. Pinned on ctrl-t for the session's
+    /// thinking toggle (its default, which elsewhere opens a tab) and on the
+    /// first chord of New tab.
+    #[gpui::test]
+    fn pressing_a_chip_already_listed_marks_it_duplicated(cx: &mut TestAppContext) {
+        use crate::features::workspace::{isolated_with_shell, settings_capture_window};
+        use crate::shared::language;
+        const NAME: &str = "features::settings::keyboard::capture_tests::pressing_a_chip_already_listed_marks_it_duplicated";
+        if isolated_with_shell(NAME, false) {
+            return;
+        }
+        let (settings, mut cx) = settings_capture_window(cx);
+        const THINKING: &str = "session::ToggleThinking";
+        let new_tab = std::rc::Rc::new(std::cell::Cell::new(false));
+        let thinking = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (opened, toggled) = (new_tab.clone(), thinking.clone());
+        // Each case: the action, and a chord of its chips (its first
+        // single-stroke default, taken from the live keymap) and a chord of
+        // another action to press after it.
+        let cases = cx.update(|_, cx| {
+            let live = crate::app::live_keymap(cx);
+            assert!(
+                live.defaults
+                    .iter()
+                    .any(|d| d.action == THINKING && core_keymap::same_keys(&d.keys, "ctrl-t")),
+                "ctrl-t is the thinking toggle's default on this platform"
+            );
+            cx.on_action(move |_: &crate::features::workspace::NewTab, _| opened.set(true));
+            cx.on_action(move |_: &crate::features::session::ToggleThinking, _| toggled.set(true));
+            ["gentle::NewTab", THINKING]
+                .into_iter()
+                .map(|action| {
+                    let listed = live
+                        .defaults
+                        .iter()
+                        .find(|d| d.action == action && !d.keys.contains(' '))
+                        .expect("a single-stroke default of the action")
+                        .keys
+                        .clone();
+                    let other = live
+                        .defaults
+                        .iter()
+                        .find(|d| {
+                            d.action != action
+                                && d.context.is_none()
+                                && !d.keys.contains(' ')
+                                && !core_keymap::same_keys(&d.keys, &listed)
+                        })
+                        .expect("a window-wide chord of another action")
+                        .keys
+                        .clone();
+                    (action, listed, other)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.update(|window, cx| {
+            settings.update(cx, |this, cx| this.show_hotkeys(cx));
+            let _ = window.draw(cx);
+        });
+        let duplicated =
+            cx.update(|_, cx| language::text(cx, "settings.keyboard.shortcuts.duplicated"));
+        for (action, listed, other) in cases {
+            new_tab.set(false);
+            thinking.set(false);
+            start_change_of(&settings, &mut cx, action);
+            let before = settings.read_with(&cx, |s, _| {
+                s.keymap.capture.as_ref().unwrap().shortcuts.clone()
+            });
+            let listed: Vec<usize> = before
+                .iter()
+                .enumerate()
+                .filter(|(_, keys)| core_keymap::same_keys(keys, &listed))
+                .map(|(index, _)| index)
+                .collect();
+            let chord = before[listed[0]].clone();
+            assert!(!listed.is_empty(), "{action}: its chord seeds the list");
+            for index in &listed {
+                assert!(
+                    shown(&mut cx, format!("shortcut-chip-free-{action}-{index}"))
+                        && !shown(&mut cx, format!("shortcut-duplicate-{action}-{index}")),
+                    "{action}: chip {index} is not marked before the chord is pressed"
+                );
+            }
+
+            cx.simulate_keystrokes(&chord);
+            cx.run_until_parked();
+            let (after, pressed, conflict, notes) = settings.read_with(&cx, |s, cx| {
+                let capture = s.keymap.capture.as_ref().expect("the change still waits");
+                let live = crate::app::live_keymap(cx);
+                (
+                    capture.shortcuts.clone(),
+                    capture.keys.clone(),
+                    capture.conflict.clone(),
+                    capture
+                        .shortcuts
+                        .iter()
+                        .enumerate()
+                        .map(|(index, keys): (usize, &String)| {
+                            s.chip_notes(capture, &capture.shortcuts, index, keys, &live, cx)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            });
+            assert_eq!(after, before, "{action}: the list is not extended");
+            assert_eq!(
+                pressed.as_deref(),
+                Some(chord.as_str()),
+                "{action}: the chord reached the capture"
+            );
+            assert!(
+                !new_tab.get() && !thinking.get(),
+                "{action}: the chord ran no action while it was captured"
+            );
+            assert_eq!(conflict, None, "{action}: no other action holds it");
+            for index in &listed {
+                assert_eq!(
+                    notes[*index].1.as_deref(),
+                    Some(duplicated.as_str()),
+                    "{action}: chip {index} says it is repeated"
+                );
+                assert!(
+                    shown(&mut cx, format!("shortcut-chip-in-use-{action}-{index}")),
+                    "{action}: chip {index} has the danger edge"
+                );
+                assert!(
+                    !shown(&mut cx, format!("shortcut-chip-free-{action}-{index}")),
+                    "{action}: chip {index} is not marked free"
+                );
+                assert!(
+                    shown(&mut cx, format!("shortcut-duplicate-{action}-{index}")),
+                    "{action}: chip {index} shows the duplicate text"
+                );
+            }
+            for index in 0..after.len() {
+                if !listed.contains(&index) {
+                    assert!(
+                        !shown(&mut cx, format!("shortcut-duplicate-{action}-{index}")),
+                        "{action}: chip {index} keeps its look"
+                    );
+                }
+            }
+
+            // A chord of other keys joins the list, and the repeat is over.
+            cx.simulate_keystrokes(&other);
+            cx.run_until_parked();
+            let after = settings.read_with(&cx, |s, _| {
+                s.keymap.capture.as_ref().unwrap().shortcuts.clone()
+            });
+            assert_eq!(after.len(), before.len() + 1, "{action}: one chip more");
+            for index in &listed {
+                assert!(
+                    shown(&mut cx, format!("shortcut-chip-free-{action}-{index}"))
+                        && !shown(&mut cx, format!("shortcut-duplicate-{action}-{index}")),
+                    "{action}: chip {index} is marked no more"
+                );
+            }
+            assert!(
+                !shown(
+                    &mut cx,
+                    format!("shortcut-duplicate-{action}-{}", after.len() - 1)
+                ),
+                "{action}: the chip of other keys is not a repeat"
+            );
+        }
+    }
+
     /// The chips of a shortcut being changed: each one has an x that takes
     /// it out, a chord pressed joins them, nothing is written before Save,
     /// and Save writes the whole list to keymap.json.
@@ -2254,7 +2572,7 @@ mod capture_tests {
                 "nothing is left of the user's: {:?}",
                 live.user
             );
-            !core_keymap::page_holders(&kept, None, ACTION, &live.defaults, &live.user).is_empty()
+            !core_keymap::page_holders(&kept, ACTION, &live.defaults, &live.user).is_empty()
         });
         assert_eq!(
             shown(&mut cx, format!("shortcut-key-in-use-{ACTION}-0")),

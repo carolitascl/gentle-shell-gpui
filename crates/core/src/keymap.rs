@@ -913,21 +913,39 @@ fn text_field(action: &str) -> bool {
 }
 
 /// The in-use check of the Keyboard page: [`holders`] without the text
-/// field's own bindings, which run only inside a field. `context` is the
-/// change's, as for [`holders`]; a row, which shows bindings already in
-/// effect, passes `None` to see the holders in every context.
+/// field's own bindings, which run only inside a field, and in every
+/// context: whatever action runs the keys anywhere holds them, whatever
+/// context the change or the row is bound in.
 pub fn page_holders(
     keys: &str,
-    context: Option<&str>,
     action: &str,
     defaults: &[DefaultKey],
     user: &[Binding],
 ) -> Vec<(DefaultKey, Source)> {
-    let entry = probe(keys, context, action);
+    let entry = probe(keys, None, action);
     effective(defaults, user)
         .into_iter()
         .filter(|(k, _)| k.action != action && !text_field(&k.action) && takes(&entry, k))
         .collect()
+}
+
+/// What giving `keys` to `action` takes over, as the Keyboard page's
+/// pressed-chord note reports it (`"cmd-c" now runs … instead of …`):
+/// the same holders as [`page_holders`], in every context and never the
+/// text field's own, so the note and the chips agree. `None` when nothing
+/// else runs on those keys.
+pub fn page_conflict(
+    action: &str,
+    keys: &str,
+    defaults: &[DefaultKey],
+    user: &[Binding],
+) -> Option<String> {
+    let entry = probe(keys, None, action);
+    let held: Vec<DefaultKey> = page_holders(keys, action, defaults, user)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    replaced_warning(&entry, &held).map(|issue| issue.message)
 }
 
 /// The defaults an entry giving `keys` to `action` in `context` takes from
@@ -2476,7 +2494,8 @@ mod tests {
 
     /// The in-use check of the page never counts the text field's own
     /// bindings, wherever they are bound; every other holder counts in any
-    /// context, and a user's entry holds like a default.
+    /// context, whatever context the change is bound in, and a user's entry
+    /// holds like a default.
     #[test]
     fn page_holders_skip_the_text_field_and_keep_every_other_holder() {
         let defaults = vec![
@@ -2486,50 +2505,79 @@ mod tests {
             key("cmd-d", "canvas::Duplicate", Some("GentleCanvas")),
             key("f6", "gentle::FocusNextPane", None),
             key("f6", "gentle::Other", None),
+            key("cmd-c", "canvas::Copy", Some("GentleCanvas")),
+            key("cmd-c", "terminal::Copy", Some("Terminal")),
+            key("cmd-c", "input::Copy", Some("Input")),
         ];
         let user = vec![b(0, "ctrl-y", Some("gentle::UserAction"), None)];
-        let held = |keys: &str, context: Option<&str>, action: &str| {
-            page_holders(keys, context, action, &defaults, &user)
+        let held = |keys: &str, action: &str| {
+            page_holders(keys, action, &defaults, &user)
                 .into_iter()
                 .map(|(k, _)| (k.action, k.context))
                 .collect::<Vec<_>>()
         };
-        // A key only the text field also binds: free, in either direction.
-        assert_eq!(
-            held("cmd-]", None, "gentle::FocusNextPane"),
-            Vec::<_>::new()
-        );
-        assert_eq!(
-            held("cmd-]", Some("Input"), "gentle::FocusNextPane"),
-            Vec::<_>::new()
-        );
+        // A key only the text field also binds: free.
+        assert_eq!(held("cmd-]", "gentle::FocusNextPane"), Vec::<_>::new());
         // A window-wide key meets a contextual holder.
         assert_eq!(
-            held("cmd-d", None, "gentle::TilePane"),
+            held("cmd-d", "gentle::TilePane"),
             [("canvas::Duplicate".into(), Some("GentleCanvas".into()))]
         );
         // A row (no context) sees the window-wide holder of a contextual key.
         assert_eq!(
-            held("cmd-d", None, "canvas::Duplicate"),
+            held("cmd-d", "canvas::Duplicate"),
             [("gentle::TilePane".into(), None)]
-        );
-        // A change in a context sees that context's holders only.
-        assert_eq!(
-            held("cmd-d", Some("GentleCanvas"), "canvas::Duplicate"),
-            Vec::<_>::new()
         );
         // Window-wide against window-wide.
         assert_eq!(
-            held("f6", None, "gentle::FocusNextPane"),
+            held("f6", "gentle::FocusNextPane"),
             [("gentle::Other".into(), None)]
         );
         // A user's entry holds the same way.
         assert_eq!(
-            held("ctrl-y", None, "gentle::Other"),
+            held("ctrl-y", "gentle::Other"),
             [("gentle::UserAction".into(), None)]
         );
         // The shown action's own entry never holds its keys.
-        assert_eq!(held("ctrl-y", None, "gentle::UserAction"), Vec::<_>::new());
+        assert_eq!(held("ctrl-y", "gentle::UserAction"), Vec::<_>::new());
+        // The same chord names the same holders for a change bound in any
+        // context: never the text field's, whatever the context.
+        let copied = vec![
+            ("canvas::Copy".into(), Some("GentleCanvas".into())),
+            ("terminal::Copy".into(), Some("Terminal".into())),
+        ];
+        assert_eq!(held("cmd-c", "session::ToggleThinking"), copied);
+        assert_eq!(held("cmd-c", "gentle::NewTab"), copied);
+    }
+
+    /// The page's pressed-chord note names what the chips name: every other
+    /// action on the keys in any context, never the text field's own.
+    #[test]
+    fn page_conflict_names_the_same_holders_as_the_chips() {
+        let defaults = vec![
+            key("cmd-c", "canvas::Copy", Some("GentleCanvas")),
+            key("cmd-c", "input::Copy", Some("Input")),
+            key("cmd-c", "gentle::UserCopy", None),
+        ];
+        assert_eq!(
+            page_conflict("session::ToggleThinking", "cmd-c", &defaults, &[]).as_deref(),
+            Some(
+                "\"cmd-c\" now runs session::ToggleThinking instead of canvas::Copy (in GentleCanvas), gentle::UserCopy"
+            )
+        );
+        assert_eq!(
+            page_conflict("gentle::NewTab", "cmd-c", &defaults, &[]).as_deref(),
+            Some(
+                "\"cmd-c\" now runs gentle::NewTab instead of canvas::Copy (in GentleCanvas), gentle::UserCopy"
+            )
+        );
+        assert_eq!(
+            conflict("gentle::NewTab", "cmd-c", None, &defaults, &[]).as_deref(),
+            Some(
+                "\"cmd-c\" now runs gentle::NewTab instead of canvas::Copy (in GentleCanvas), input::Copy (in Input), gentle::UserCopy"
+            ),
+            "the reload's message keeps every holder"
+        );
     }
 
     /// A user's key that took over another action's default is in use all
