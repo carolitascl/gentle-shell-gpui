@@ -19,6 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use gentle_core::prompt_history::picker::PromptRecord;
 use gentle_core::prompt_history::selector::{Scope, Selector, Way};
 
 use crate::features::prompt_history::{self, Deleted, Loaded};
@@ -56,6 +57,9 @@ pub(in crate::features::session) struct HistoryPanel {
     /// Whether a drain filled it yet; until then a load that finds nothing
     /// puts it away.
     filled: bool,
+    /// Whether the list is this tab's own prompts, in memory: capture is
+    /// off, so nothing of the store on disk is read, written or deleted.
+    memory: bool,
 }
 
 impl HistoryPanel {
@@ -72,6 +76,7 @@ impl HistoryPanel {
             preview_scroll: ScrollHandle::new(),
             hovered: Cell::new(None),
             filled: false,
+            memory: false,
         }
     }
 }
@@ -103,9 +108,9 @@ pub(super) fn history_blocked_notice(file: &std::path::Path, cx: &App) -> String
 
 impl SessionView {
     /// `/history` (and Ctrl+Shift+R): list the prompt history store the terminal app
-    /// shares. With capture off it opens nothing and says why, as the TUI's
-    /// extension does: the preference is read off the UI thread first, and
-    /// the panel follows only when capture is on.
+    /// shares. The preference is read off the UI thread first: with capture
+    /// off the same panel lists this tab's own prompts from memory; with it
+    /// on, the store.
     pub(crate) fn open_history_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pasted.is_empty() || !self.attachments.is_empty() {
             self.note(language::text(cx, "session.history.blocked"), cx);
@@ -124,24 +129,31 @@ impl SessionView {
         .detach();
     }
 
-    /// What the preference decided: off (`notice`, its key and the file it
-    /// names) keeps the history closed and says why; on opens the panel.
+    /// What the preference decided: capture off by the preference lists
+    /// this tab's prompts from memory in the same panel; the variable, or
+    /// a file nobody can use (`notice`, its key and the file it names),
+    /// keeps the history closed and says why; on, the panel lists the store.
     fn history_capture_resolved(
         &mut self,
         notice: Option<(&'static str, PathBuf)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((key, file)) = notice {
-            let notice = language::text(cx, key).replace("{file}", &file.to_string_lossy());
-            self.note(notice, cx);
+        let Some((key, file)) = notice else {
+            self.show_history_panel(false, window, cx);
+            return;
+        };
+        if key == prompt_history::CAPTURE_OFF {
+            self.show_history_panel(true, window, cx);
             return;
         }
-        self.show_history_panel(window, cx);
+        let notice = language::text(cx, key).replace("{file}", &file.to_string_lossy());
+        self.note(notice, cx);
     }
 
-    /// The panel, its search focused and its first drain asked.
-    fn show_history_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The panel, its search focused and its first drain asked; `memory`
+    /// lists this tab's own prompts instead of asking the store.
+    fn show_history_panel(&mut self, memory: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.set_model_picker(false, window, cx);
         self.live.effort_picker = false;
         self.live.permission_picker = false;
@@ -151,16 +163,65 @@ impl SessionView {
         self.usage.session_details_expanded = false;
         // The panel opens at once and fills when the store answers, so a slow
         // first read never takes the focus back from wherever the user went.
-        self.history_panel = Some(HistoryPanel::new(Scope::Project));
+        let mut panel = HistoryPanel::new(Scope::Project);
+        panel.memory = memory;
+        self.history_panel = Some(panel);
         self.history_panel_search.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
         });
+        if memory {
+            let records = self.memory_records();
+            self.fill_history_panel(Scope::Project, records, cx);
+            return;
+        }
         self.ask_history_panel(Scope::Project, window, cx);
+    }
+
+    /// This tab's own prompts for the panel, newest first, as the picker
+    /// lists them.
+    fn memory_records(&self) -> Vec<PromptRecord> {
+        self.prompt_history
+            .search("")
+            .into_iter()
+            .map(PromptRecord::new)
+            .collect()
+    }
+
+    /// The panel lists `records` of `scope` from now on, whole: filtered
+    /// by what was typed, from its first row and the first line of its
+    /// preview.
+    fn fill_history_panel(
+        &mut self,
+        scope: Scope,
+        records: Vec<PromptRecord>,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.history_panel_search.read(cx).value().to_string();
+        if let Some(panel) = self.history_panel.as_mut() {
+            panel.wanted = scope;
+            panel.selector = Selector::new(records, scope);
+            panel.filled = true;
+            panel.selector.set_query(query);
+            panel.list_scroll.scroll_to_item(0);
+            panel.preview_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        cx.notify();
     }
 
     /// Drain `scope` off the UI thread; the panel follows the answer.
     fn ask_history_panel(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        // Memory has one scope, this tab's prompts, whatever scope is asked
+        // for; nothing is read from the store.
+        if self
+            .history_panel
+            .as_ref()
+            .is_some_and(|panel| panel.memory)
+        {
+            let records = self.memory_records();
+            self.fill_history_panel(scope, records, cx);
+            return;
+        }
         self.history_panel_request = self.history_panel_request.wrapping_add(1);
         let request = self.history_panel_request;
         if let Some(panel) = self.history_panel.as_mut() {
@@ -415,7 +476,7 @@ impl SessionView {
                 }
                 "pageup" => Action::Page(Way::Up),
                 "pagedown" => Action::Page(Way::Down),
-                "delete" if empty_query => Action::Delete(
+                "delete" if empty_query && !panel.memory => Action::Delete(
                     panel
                         .selector
                         .selected()
@@ -568,6 +629,10 @@ impl SessionView {
         let Some(panel) = self.history_panel.as_ref() else {
             return;
         };
+        // Memory is not the store: a prompt of it is not deleted there.
+        if panel.memory {
+            return;
+        }
         // The scope is the one the rows hold; while another is asked for,
         // the delete waits for it, so the two never disagree.
         if panel.wanted != panel.selector.scope() {
@@ -755,19 +820,28 @@ impl SessionView {
                                     .child(age),
                             ),
                     )
-                    .when(row.selected || hovered == Some(index), |row| {
-                        row.child(
-                            ActionButton::new(("history-panel-delete", index))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::Trash))
-                                .debug_selector(move || format!("history-panel-row-delete-{index}"))
-                                .disabled(pending)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_delete_history_prompt(deletes.clone(), window, cx);
-                                })),
-                        )
-                    })
+                    .when(
+                        !panel.memory && (row.selected || hovered == Some(index)),
+                        |row| {
+                            row.child(
+                                ActionButton::new(("history-panel-delete", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Trash))
+                                    .debug_selector(move || {
+                                        format!("history-panel-row-delete-{index}")
+                                    })
+                                    .disabled(pending)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.confirm_delete_history_prompt(
+                                            deletes.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        },
+                    )
             })
             .collect::<Vec<_>>();
         let preview_lines: Vec<String> = panel
@@ -1007,23 +1081,30 @@ impl SessionView {
                                 language::text(cx, "session.history_panel.legend_preview"),
                             )
                             .debug_selector(|| "history-panel-hint-preview".into()),
-                            ui::hint(
-                                [ui::key_button(
-                                    "history-panel-delete",
-                                    language::text(cx, "session.history_panel.key_delete"),
-                                )
-                                .debug_selector(|| "history-panel-delete".into())
-                                .when(!pending, |cap| {
-                                    cap.on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(text) = this.history_panel_selected_prompt() {
-                                            this.confirm_delete_history_prompt(text, window, cx);
-                                        }
-                                    }))
-                                })],
-                                language::text(cx, "session.history_panel.legend_delete"),
-                            )
-                            .debug_selector(|| "history-panel-hint-delete".into()),
                         ])
+                        .when(!panel.memory, |legend| {
+                            legend.child(
+                                ui::hint(
+                                    [ui::key_button(
+                                        "history-panel-delete",
+                                        language::text(cx, "session.history_panel.key_delete"),
+                                    )
+                                    .debug_selector(|| "history-panel-delete".into())
+                                    .when(!pending, |cap| {
+                                        cap.on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(text) = this.history_panel_selected_prompt()
+                                            {
+                                                this.confirm_delete_history_prompt(
+                                                    text, window, cx,
+                                                );
+                                            }
+                                        }))
+                                    })],
+                                    language::text(cx, "session.history_panel.legend_delete"),
+                                )
+                                .debug_selector(|| "history-panel-hint-delete".into()),
+                            )
+                        })
                         .child(div().flex_none()),
                 )
                 .into_any_element(),
@@ -1052,6 +1133,8 @@ mod tests {
         ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window,
         px, size,
     };
+    use std::path::PathBuf;
+    use std::time::SystemTime;
 
     /// Two session views side by side, as two panes of a workspace.
     struct Beside(Entity<SessionView>, Entity<SessionView>);
@@ -1150,26 +1233,155 @@ mod tests {
         }
     }
 
-    /// With no preference saved (off by default), `/history` opens nothing
-    /// and says once where to turn capture on.
+    /// The prompts the open panel lists, top to bottom.
+    fn listed(view: &SessionView) -> Vec<String> {
+        view.history_panel
+            .iter()
+            .flat_map(|panel| panel.selector.rows())
+            .map(|row| row.record.text.clone())
+            .collect()
+    }
+
+    /// Every file under `root`: its path, bytes and modification time. A
+    /// root that does not exist holds nothing.
+    fn snapshot(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>, SystemTime)>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if let Ok(data) = std::fs::read(&path) {
+                    let mtime = entry.metadata().and_then(|meta| meta.modified());
+                    out.push((path, data, mtime.unwrap_or(SystemTime::UNIX_EPOCH)));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Both stores, as a launch left them.
+    fn stores_snapshot() -> Vec<Vec<(PathBuf, Vec<u8>, SystemTime)>> {
+        prompt_history::store_paths()
+            .iter()
+            .map(|root| snapshot(root))
+            .collect()
+    }
+
+    /// With no preference saved (capture off), `/history` opens the same
+    /// panel over the prompts this tab sent, kept in memory, and says
+    /// nothing about a switch to turn on.
     #[::gpui::test]
-    fn history_stays_closed_with_capture_off(cx: &mut TestAppContext) {
+    fn history_panel_opens_from_memory_with_capture_off(cx: &mut TestAppContext) {
         if crate::features::workspace::isolate_test_homes(
-            "features::session::view::history_panel::tests::history_stays_closed_with_capture_off",
+            "features::session::view::history_panel::tests::history_panel_opens_from_memory_with_capture_off",
         ) {
             return;
         }
-        let (view, cx) = session_with(cx, |_, _, _| {});
+        assert!(!prompt_history::setting().enabled, "no preference is saved");
+        let (view, cx) = session_with(cx, |view, _, _| {
+            view.prompt_history.record("Fix the flaky test");
+        });
         view.update_in(cx, |view, window, cx| view.open_history_panel(window, cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
-            assert!(view.history_panel.is_none(), "the panel opened");
-            let notice = last_notice(view).expect("a notice says why");
+            let panel = view.history_panel.as_ref().expect("the panel opened");
+            assert!(panel.memory, "nothing is captured, so it lists memory");
+            assert_eq!(listed(view), ["Fix the flaky test"]);
+            assert!(!view.live.history_picker, "the same panel, not the picker");
+            assert_eq!(last_notice(view), None, "nothing to turn on");
+        });
+    }
+
+    /// With capture off nothing of the store on disk is read or written: a
+    /// prompt sent, `/history`, a pick, the release of the view (its
+    /// compaction) and the preference off leave both stores as they were,
+    /// lock and migration files included.
+    #[::gpui::test]
+    fn capture_off_leaves_the_stores_as_they_were(cx: &mut TestAppContext) {
+        if crate::features::workspace::isolate_test_homes(
+            "features::session::view::history_panel::tests::capture_off_leaves_the_stores_as_they_were",
+        ) {
+            return;
+        }
+        assert!(!prompt_history::setting().enabled, "no preference is saved");
+        let before = stores_snapshot();
+        let (view, cx) = session_with(cx, |view, _, _| {
+            view.prompt_history.record("A prompt sent with capture off");
+        });
+        view.update_in(cx, |view, window, cx| {
+            // What `send` does with a prompt: the tab remembers it, and the
+            // capture job is started.
+            prompt_history::capture(
+                view.cwd.clone(),
+                "A prompt sent with capture off".to_string(),
+                cx,
+            );
+            view.open_history_panel(window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.history_panel.is_some()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.history_panel.is_none()));
+        // The view is released: its folder's compaction is asked for.
+        drop(view);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        let after = stores_snapshot();
+        assert_eq!(before, after, "the stores changed with capture off");
+        for (path, _, _) in after.iter().flatten() {
+            let name = path.to_string_lossy();
             assert!(
-                notice.contains("Configuration") && notice.contains("History capture"),
-                "{notice}"
+                !name.contains("lock") && !name.contains("migration"),
+                "{name}"
+            );
+        }
+    }
+
+    /// With capture on, a sent prompt is in the Shell store on disk and the
+    /// panel lists it from there: the same panel as with capture off, over
+    /// the store rather than this tab's memory.
+    #[::gpui::test]
+    fn history_panel_lists_the_store_with_capture_on(cx: &mut TestAppContext) {
+        if crate::features::workspace::isolate_test_homes(
+            "features::session::view::history_panel::tests::history_panel_lists_the_store_with_capture_on",
+        ) {
+            return;
+        }
+        capture_on();
+        let (view, cx) = session_with(cx, |view, _, _| {
+            view.prompt_history.record("Only this tab remembers this");
+        });
+        view.update_in(cx, |view, window, cx| {
+            prompt_history::capture(view.cwd.clone(), "Kept in the store".to_string(), cx);
+            view.open_history_panel(window, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let panel = view.history_panel.as_ref().expect("the panel opened");
+            assert!(!panel.memory, "the store is listed");
+            assert!(!view.live.history_picker, "the same panel, not the picker");
+            let listed = listed(view);
+            assert!(
+                listed.contains(&"Kept in the store".to_string()),
+                "{listed:?}"
+            );
+            assert!(
+                !listed.contains(&"Only this tab remembers this".to_string()),
+                "{listed:?}"
             );
         });
+        let shell_store = prompt_history::store_paths()[1].clone();
+        let kept = snapshot(&shell_store)
+            .iter()
+            .any(|(_, bytes, _)| String::from_utf8_lossy(bytes).contains("Kept in the store"));
+        assert!(kept, "the Shell store on disk holds the prompt");
     }
 
     /// A preference file nobody can use keeps the history closed, and the

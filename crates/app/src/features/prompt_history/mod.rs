@@ -52,6 +52,11 @@ pub fn preference_file() -> PathBuf {
         .join(gentle_core::prompt_history::policy::FILE)
 }
 
+/// The notice key of capture off by the preference itself: with it, the
+/// history panel lists this tab's prompts from memory instead of saying
+/// why it would stay closed.
+pub const CAPTURE_OFF: &str = "session.history_panel.capture_off";
+
 /// The notice that says why `/history` stays closed, as the TUI's extension
 /// puts it: the environment value first, then a file nobody can use, then
 /// the preference itself. `None` while capture is on.
@@ -64,7 +69,7 @@ pub fn capture_notice_key(setting: &Resolution) -> Option<&'static str> {
     } else if setting.malformed {
         "session.history_panel.capture_off_malformed"
     } else {
-        "session.history_panel.capture_off"
+        CAPTURE_OFF
     })
 }
 
@@ -75,6 +80,14 @@ pub fn capture_notice_key(setting: &Resolution) -> Option<&'static str> {
 pub fn set_enabled(enabled: bool) -> io::Result<()> {
     let choice = if enabled { Policy::On } else { Policy::Off };
     policy::write(&roots::resolve().config, choice)
+}
+
+/// The two stores the panel reads, for the tests that check what a
+/// launch left in them.
+#[cfg(test)]
+pub(crate) fn store_paths() -> Vec<PathBuf> {
+    let stores = roots::stores();
+    vec![stores.pi.store, stores.shell.store]
 }
 
 /// The prompts a scope lists, drained from the store; it reads files, so/// the caller keeps it off the UI thread.
