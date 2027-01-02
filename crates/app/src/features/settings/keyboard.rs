@@ -1709,8 +1709,8 @@ mod capture_tests {
     }
 
     /// Conflicts are symmetric and cross contexts: two actions that show the
-    /// same chord, one window-wide and one in a context (the tile pane and
-    /// the canvas duplicate chords), are both edged as in use.
+    /// same chord are both edged as in use, be it window-wide on both or one
+    /// window-wide and one in a context (when the platform has such a pair).
     #[gpui::test]
     fn every_row_sharing_a_chord_is_edged_as_in_use(cx: &mut TestAppContext) {
         use crate::features::workspace::{isolated_with_shell, settings_capture_window};
@@ -1723,9 +1723,11 @@ mod capture_tests {
             settings.update(cx, |this, cx| this.show_hotkeys(cx));
             let _ = window.draw(cx);
         });
-        // Two rows showing one chord in different contexts (taken from the
-        // live keymap, so no key is spelled here), and where each shows it.
-        let (first, first_at, second, second_at) = cx.update(|_, cx| {
+        // Every two actions whose defaults share a chord, either's context
+        // (taken from the live keymap, so no key is spelled here), and where
+        // each shows it: `cmd-x` on macOS is `ctrl-x` on Linux and Windows,
+        // and which actions share one depends on the platform.
+        let pairs = cx.update(|_, cx| {
             let live = crate::app::live_keymap(cx);
             let rows = core_keymap::rows(&live.actions, &live.defaults, &live.user);
             let shown = |action: &str| {
@@ -1734,49 +1736,60 @@ mod capture_tests {
                     .map(|row| row.keys.clone())
                     .unwrap_or_default()
             };
-            let pair = live
-                .defaults
-                .iter()
-                .filter(|d| d.context.is_none() && !d.keys.contains(' '))
-                .find_map(|wide| {
-                    let contextual = live.defaults.iter().find(|d| {
-                        d.context.is_some()
-                            && d.action != wide.action
-                            && core_keymap::same_keys(&d.keys, &wide.keys)
-                            && !d.action.starts_with("input::")
-                            && !wide.action.starts_with("input::")
-                    })?;
-                    let first = shown(&wide.action);
-                    let second = shown(&contextual.action);
-                    Some((
-                        wide.action.clone(),
-                        first
-                            .iter()
-                            .position(|k| core_keymap::same_keys(&k.keys, &wide.keys))?,
-                        contextual.action.clone(),
-                        second
-                            .iter()
-                            .position(|k| core_keymap::same_keys(&k.keys, &wide.keys))?,
-                    ))
-                })
-                .expect("two actions showing one chord, window-wide and in a context");
-            assert!(
-                (pair.0 == "gentle::TilePane" && pair.2 == "canvas::Duplicate")
-                    || (pair.0 == "canvas::Duplicate" && pair.2 == "gentle::TilePane"),
-                "the pinned pair is the tile pane and the canvas duplicate: {pair:?}"
-            );
-            pair
+            let at = |action: &str, keys: &str| {
+                shown(action)
+                    .iter()
+                    .position(|k| core_keymap::same_keys(&k.keys, keys))
+            };
+            let mut pairs = Vec::new();
+            let listed = |action: &str| rows.iter().any(|row| row.action == action);
+            for first in live.defaults.iter().filter(|d| listed(&d.action)) {
+                for second in live.defaults.iter().filter(|d| {
+                    listed(&d.action)
+                        && d.action != first.action
+                        && core_keymap::same_keys(&d.keys, &first.keys)
+                        && !d.action.starts_with("input::")
+                        && !first.action.starts_with("input::")
+                }) {
+                    pairs.push((
+                        first.action.clone(),
+                        first.context.clone(),
+                        at(&first.action, &first.keys),
+                        second.action.clone(),
+                        second.context.clone(),
+                        at(&second.action, &first.keys),
+                    ));
+                }
+            }
+            pairs
         });
-        for (action, position) in [(first, first_at), (second, second_at)] {
-            show_row(&settings, &mut cx, &action);
-            assert!(
-                shown(&mut cx, format!("shortcut-key-in-use-{action}-{position}")),
-                "{action}: a chord another action shows too is edged as in use"
+        assert!(
+            !pairs.is_empty(),
+            "some two actions share a chord: {:?}",
+            pairs
+        );
+        let mut cross_context = false;
+        for (first, first_context, first_at, second, second_context, second_at) in pairs {
+            cross_context |= first_context.is_none() != second_context.is_none();
+            for (action, position) in [(first, first_at), (second, second_at)] {
+                let position = position.expect("a row shows the default chord it shares");
+                show_row(&settings, &mut cx, &action);
+                assert!(
+                    shown(&mut cx, format!("shortcut-key-in-use-{action}-{position}")),
+                    "{action}: a chord another action shows too is edged as in use"
+                );
+                assert!(!shown(
+                    &mut cx,
+                    format!("shortcut-key-free-{action}-{position}")
+                ));
+            }
+        }
+        if !cross_context {
+            eprintln!(
+                "{}: no default chord is bound window-wide and in a context on this platform; \
+                 the cross-context case is not exercised",
+                NAME
             );
-            assert!(!shown(
-                &mut cx,
-                format!("shortcut-key-free-{action}-{position}")
-            ));
         }
     }
     /// Every chip of a repeated group is edged with the danger color and
@@ -2107,8 +2120,9 @@ mod capture_tests {
     /// Saving a list that names a chord another of the user's entries also
     /// runs saves both: the other entry stays, the action's is written, no
     /// error, and both rows keep the chord. Pinned on the thinking toggle's
-    /// ctrl-t, shared with a New tab entry (the file the manual test had on
-    /// macOS).
+    /// default chord (ctrl-t / cmd-t, shared with New tab on some platforms
+    /// only), so after Reset the chord's in-use state is what the live
+    /// defaults make of it.
     #[gpui::test]
     fn saving_a_chord_another_user_entry_runs_saves_both(cx: &mut TestAppContext) {
         use crate::features::workspace::{isolated_with_shell, settings_capture_window};
@@ -2209,9 +2223,11 @@ mod capture_tests {
             settings.read_with(&cx, |s, _| s.keymap.capture.is_none()),
             "the change is saved and closed"
         );
-        // Reset brings the toggle back to its default ctrl-t: the saved entry
-        // and the other action's on that chord go, the default is shown as
-        // such, and nothing else is left of the user's.
+        // Reset brings the toggle back to its default: the saved entry and
+        // the other action's on that chord go, the default is shown as such,
+        // and nothing else is left of the user's. New tab runs ctrl-t too
+        // where the chord is spelled with ctrl (Linux, Windows), so the chip
+        // is edged as in use exactly when another default still holds it.
         show_row(&settings, &mut cx, ACTION);
         let reset = cx
             .debug_bounds("shortcut-reset-session::ToggleThinking")
@@ -2231,9 +2247,23 @@ mod capture_tests {
             "the default chord is back: {:?}",
             keys_of(&mut cx, ACTION)
         );
-        assert!(
+        let held = cx.update(|_, cx| {
+            let live = crate::app::live_keymap(cx);
+            assert!(
+                live.user.is_empty(),
+                "nothing is left of the user's: {:?}",
+                live.user
+            );
+            !core_keymap::page_holders(&kept, None, ACTION, &live.defaults, &live.user).is_empty()
+        });
+        assert_eq!(
+            shown(&mut cx, format!("shortcut-key-in-use-{ACTION}-0")),
+            held,
+            "as the default, in use exactly while another default runs the chord"
+        );
+        assert_eq!(
             shown(&mut cx, format!("shortcut-key-free-{ACTION}-0")),
-            "as the default, free again"
+            !held
         );
     }
 
