@@ -1,9 +1,9 @@
 //! "Shortcuts in terminal": whether a focused terminal keeps every app
 //! shortcut from its shell (Terminal first), as in any other terminal, or
 //! the app's shortcuts win there (App first, the default) except the chords
-//! a shell or TUI program relies on. The person's choice in Configuration >
-//! Keyboard or on the title bar's chip, for the current run only: it is not
-//! saved, so every start is App first.
+//! a shell or TUI program relies on. The person's choice is the title bar's
+//! chip, each terminal pane's own: saved with the pane, and a pane whose chip
+//! was never pressed starts App first.
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Policy {
