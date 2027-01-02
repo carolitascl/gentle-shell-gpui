@@ -101,6 +101,16 @@ fn delete_why_key(scope: Scope) -> &'static str {
     }
 }
 
+/// The panel's title names where its prompts are saved: memory while
+/// capture is off, the store on disk while it is on.
+fn history_panel_title_key(memory: bool) -> &'static str {
+    if memory {
+        "session.history_panel.title_memory"
+    } else {
+        "session.history_panel.title_disk"
+    }
+}
+
 /// What the transcript says of `file`, a hide list nobody can trust.
 pub(super) fn history_blocked_notice(file: &std::path::Path, cx: &App) -> String {
     language::text(cx, "session.history_panel.blocked").replace("{file}", &file.to_string_lossy())
@@ -880,7 +890,7 @@ impl SessionView {
                                 .flex_none()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ui::accent())
-                                .child(language::text(cx, "session.history_panel.title")),
+                                .child(language::text(cx, history_panel_title_key(panel.memory))),
                         )
                         .child(
                             div()
