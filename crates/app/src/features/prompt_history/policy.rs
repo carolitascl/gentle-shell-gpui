@@ -146,8 +146,13 @@ mod tests {
         if std::env::var(MARKER).ok().as_deref() == Some(name) {
             return false;
         }
+        // Windows refuses `::` in a file name, so the test's path is flattened.
+        let flat: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
         let root =
-            std::env::temp_dir().join(format!("gs-history-isolated-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("gs-history-isolated-{flat}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
